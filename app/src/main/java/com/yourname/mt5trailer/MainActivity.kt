@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         }
         val logoBadge = Mt5SlLogoView(this, compact = false)
         val title = TextView(this).apply {
-            text = "Max-Loss & Trailing SL (v3.7)"
+            text = "Max-Loss & Trailing SL (v3.9)"
             textSize = 18f
             setTextColor(Color.WHITE)
             setPadding(24, 0, 0, 0)

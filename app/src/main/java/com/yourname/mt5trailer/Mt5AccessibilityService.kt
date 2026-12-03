@@ -471,7 +471,7 @@ class Mt5AccessibilityService : AccessibilityService() {
                 if (txt.equals("Trade", ignoreCase = true)) return null
                 if (txt.contains(" ")) continue
                 val valNum = txt.replace(",", "").toDoubleOrNull()
-                if (valNum != null && abs(valNum) < 500.0) {
+                if (valNum != null && kotlin.math.abs(valNum) < 500.0) {
                     return valNum
                 }
             }
@@ -635,7 +635,7 @@ class Mt5AccessibilityService : AccessibilityService() {
             } else {
                 r.centerX() <= (slRect.left + 12) && r.centerX() >= 0
             }
-            txt == symbol && xOk && abs(r.centerY() - slRect.centerY()) <= 70
+            txt == symbol && xOk && kotlin.math.abs(r.centerY() - slRect.centerY()) <= 70
         }
 
         if (btn != null) {

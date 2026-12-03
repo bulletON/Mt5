@@ -19,11 +19,20 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee build.log || {
+            echo "========== COMPILER / GRADLE ERROR SUMMARY =========="
+            grep -E "^(e: |FAILURE:|> Task |What went wrong:|Execution failed|Caused by:)" -A 4 build.log | tail -n 60
+            exit 1
+          }
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v5

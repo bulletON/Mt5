@@ -11,8 +11,8 @@ android {
         applicationId "com.yourname.mt5trailer"
         minSdk 26
         targetSdk 34
-        versionCode 22
-        versionName "3.7"
+        versionCode 24
+        versionName "3.9"
     }
 
     buildTypes {
@@ -36,5 +36,5 @@ android {
 }
 
 dependencies {
-    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.24'
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:1.9.22'
 }
