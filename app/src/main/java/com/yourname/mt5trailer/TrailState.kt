@@ -13,8 +13,6 @@ enum class BotPhase {
     CLICKING_MODIFY,
     TAPPING_SL_FIELD,
     ENTERING_SL_VALUE,
-    CONFIRMING_MODIFY,
-    WAITING_HIDE_CONFIRM,
     MODIFY_INIT_PLUS,
     MODIFY_SET_EXACT,
     MODIFY_NUDGE_VALIDATE,
@@ -108,7 +106,6 @@ object TrailState {
     @Volatile var menuCloseText = "Close position"
     @Volatile var screenModifyBtnText = "Modify"
     @Volatile var screenCloseBtnText = "Close with"
-    @Volatile var screenHideBtnText = "HIDE"
     @Volatile var screenHideBtnText = "HIDE"
     @Volatile var slFieldIndex = 0
     @Volatile var longPressDurationMs = 750L

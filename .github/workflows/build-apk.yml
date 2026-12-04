@@ -2,7 +2,7 @@ name: Build MT5SL APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -11,31 +11,22 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Grant execute permission for gradlew
+      - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Build Debug APK
-        run: |
-          set -o pipefail
-          ./gradlew assembleDebug --no-daemon --console=plain 2>&1 | tee build.log || {
-            echo "========== COMPILER / GRADLE ERROR SUMMARY =========="
-            grep -E "^(e: |FAILURE:|> Task |What went wrong:|Execution failed|Caused by:)" -A 4 build.log | tail -n 60
-            exit 1
-          }
+        run: ./gradlew assembleDebug
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v4
         with:
           name: mt5sl-debug-apk
           path: app/build/outputs/apk/debug/*.apk
