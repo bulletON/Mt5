@@ -9,10 +9,9 @@ import java.util.Locale
 enum class BotPhase {
     MONITORING,
     SWITCHING_TO_TRADE,
+    EXPANDING_ROW_CHECK_SL,
     OPENING_MENU,
     CLICKING_MODIFY,
-    TAPPING_SL_FIELD,
-    ENTERING_SL_VALUE,
     MODIFY_INIT_PLUS,
     MODIFY_SET_EXACT,
     MODIFY_NUDGE_VALIDATE,
@@ -108,7 +107,7 @@ object TrailState {
     @Volatile var screenCloseBtnText = "Close with"
     @Volatile var screenHideBtnText = "HIDE"
     @Volatile var slFieldIndex = 0
-    @Volatile var longPressDurationMs = 750L
+    @Volatile var longPressDurationMs = 1000L
     @Volatile var pollIntervalMs = 400L
     @Volatile var cooldownMs = 3000L
     @Volatile var dryRunMode = false
@@ -149,6 +148,8 @@ object TrailState {
     @Volatile var phase = BotPhase.MONITORING
     @Volatile var forceCheckNow = false
     @Volatile var tradeTabScanRetries = 0
+    @Volatile var rowExpandChecked = false
+    @Volatile var serverSlValue = -1.0 // -1.0 = unread, 0.0 = empty (-), >0 = active SL price
     @Volatile var nudgeToggleState = 0
     @Volatile var stepTicksRemaining = 0
     @Volatile var customStepIndex = 0
@@ -280,6 +281,8 @@ object TrailState {
         pendingAction = PendingAction.NONE
         phase = BotPhase.MONITORING
         tradeTabScanRetries = 0
+        rowExpandChecked = false
+        serverSlValue = -1.0
         nudgeToggleState = 0
         stepTicksRemaining = 0
         customStepIndex = 0
@@ -287,7 +290,7 @@ object TrailState {
     }
 
     fun saveToPrefs(context: Context) {
-        val prefs = context.getSharedPreferences("mt5_trailer_v30", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("mt5_trailer_v34", Context.MODE_PRIVATE)
         val stepsArr = JSONArray()
         customModifySteps.forEach { stepsArr.put(it.toJson()) }
 
@@ -343,7 +346,7 @@ object TrailState {
     }
 
     fun loadFromPrefs(context: Context) {
-        val prefs = context.getSharedPreferences("mt5_trailer_v30", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("mt5_trailer_v34", Context.MODE_PRIVATE)
         autoLaunchMt5OnStart = prefs.getBoolean("autoLaunchMt5OnStart", true)
         autoHideOutsideMt5 = prefs.getBoolean("autoHideOutsideMt5", true)
         detectionMode = prefs.getString("detectionMode", detectionMode) ?: "CHART_AUTOHOP"
@@ -375,7 +378,7 @@ object TrailState {
         screenCloseBtnText = prefs.getString("screenCloseBtnText", screenCloseBtnText) ?: "Close with"
         screenHideBtnText = prefs.getString("screenHideBtnText", screenHideBtnText) ?: "HIDE"
         slFieldIndex = prefs.getInt("slFieldIndex", 0)
-        longPressDurationMs = prefs.getLong("longPressDurationMs", 750L)
+        longPressDurationMs = prefs.getLong("longPressDurationMs", 1000L)
         pollIntervalMs = prefs.getLong("pollIntervalMs", 400L)
         cooldownMs = prefs.getLong("cooldownMs", 3000L)
         dryRunMode = prefs.getBoolean("dryRunMode", false)

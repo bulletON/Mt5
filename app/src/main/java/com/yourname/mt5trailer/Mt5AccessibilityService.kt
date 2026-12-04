@@ -157,6 +157,7 @@ class Mt5AccessibilityService : AccessibilityService() {
 
         val requiredWait = when (TrailState.phase) {
             BotPhase.SWITCHING_TO_TRADE -> TrailState.tabSwitchSettleMs.coerceIn(650L, 3500L)
+            BotPhase.EXPANDING_ROW_CHECK_SL -> 500L
             BotPhase.MODIFY_INIT_PLUS -> 350L
             BotPhase.MODIFY_SET_EXACT -> 350L
             BotPhase.MODIFY_NUDGE_VALIDATE -> 300L
@@ -169,76 +170,9 @@ class Mt5AccessibilityService : AccessibilityService() {
 
         when (TrailState.phase) {
             BotPhase.MONITORING -> handleMonitoring(root, now)
-            BotPhase.SWITCHING_TO_TRADE -> {
-                val p = findDetailedPositionRow(root, TrailState.symbolFilter)
-                if (p != null) {
-                    TrailState.tradeTabScanRetries = 0
-                    processTradeTabPosition(p, root, now)
-                } else if (TrailState.tradeTabScanRetries < 3) {
-                    TrailState.tradeTabScanRetries++
-                    if (TrailState.tradeTabScanRetries == 1) tapMiddleTradeTab(root)
-                    TrailState.lastActionTime = now
-                    TrailState.statusText = "Step 1/2: Waiting for Trade rows (${TrailState.tradeTabScanRetries}/3)..."
-                } else {
-                    TrailState.tradeTabScanRetries = 0
-                    TrailState.phase = BotPhase.MONITORING
-                    TrailState.lastActionTime = now
-                    TrailState.lastTraceNote = "No open position row found on Trade tab"
-                }
-            }
-            BotPhase.OPENING_MENU -> {
-                val modOption = findNodeMatchingTextOrDesc(root, TrailState.menuModifyText)
-                if (modOption != null) {
-                    TrailState.lastTraceNote = "Step 4: Clicking 'Modify position'"
-                    tapNodeCenter(modOption)
-                    TrailState.phase = BotPhase.TAPPING_SL_FIELD
-                    TrailState.lastActionTime = now
-                } else if (now - TrailState.lastActionTime > 2600L) {
-                    TrailState.phase = BotPhase.MONITORING
-                    TrailState.lastActionTime = now
-                }
-            }
-            BotPhase.TAPPING_SL_FIELD -> {
-                val edits = getSortedEditFields(root)
-                val idx = TrailState.slFieldIndex.coerceIn(0, (edits.size - 1).coerceAtLeast(0))
-                if (edits.isNotEmpty()) {
-                    val r = Rect()
-                    edits[idx].getBoundsInScreen(r)
-                    TrailState.lastTraceNote = "Step 4: Clicking SL box @(${r.centerX()},${r.centerY()})"
-                    if (r.width() > 0 && r.height() > 0) {
-                        dispatchTapGesture(r.centerX().toFloat(), r.centerY().toFloat())
-                    }
-                    edits[idx].performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    edits[idx].performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                } else {
-                    val slLabel = findNodeMatchingTextOrDesc(root, "SL")
-                    if (slLabel != null) tapNodeCenter(slLabel)
-                }
-                TrailState.phase = BotPhase.ENTERING_SL_VALUE
-                TrailState.lastActionTime = now
-            }
-            BotPhase.ENTERING_SL_VALUE -> {
-                val edits = getSortedEditFields(root)
-                val formattedSl = TrailState.formatPrice(TrailState.pendingNewSl)
-                if (edits.isNotEmpty()) {
-                    val idx = TrailState.slFieldIndex.coerceIn(0, edits.lastIndex)
-                    val slBox = edits[idx]
-                    slBox.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    val args = Bundle().apply {
-                        putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, formattedSl)
-                    }
-                    val ok = slBox.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-                    if (!ok) {
-                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cb.setPrimaryClip(ClipData.newPlainText("MT5SL", formattedSl))
-                        slBox.performAction(AccessibilityNodeInfo.ACTION_PASTE)
-                    }
-                    tapSlStepperButton(root, slBox, isPlus = true)
-                    TrailState.lastTraceNote = "Step 4: Entered SL $formattedSl -> clicking Modify"
-                }
-                TrailState.phase = BotPhase.CONFIRMING_MODIFY
-                TrailState.lastActionTime = now
-            }
+            BotPhase.SWITCHING_TO_TRADE -> handleTradeTabCheckAndModify(root, returnAfter = true)
+            BotPhase.EXPANDING_ROW_CHECK_SL -> handleExpandedRowCheckSl(root)
+            BotPhase.OPENING_MENU -> handleContextMenu(root)
             BotPhase.CLICKING_MODIFY -> handleModifyScreenEntry(root)
             BotPhase.MODIFY_INIT_PLUS -> handleModifyInitPlus(root)
             BotPhase.MODIFY_SET_EXACT -> handleModifySetExact(root)
@@ -311,10 +245,20 @@ class Mt5AccessibilityService : AccessibilityService() {
             return
         }
 
-        // 1. If user is currently on the Trade tab, run the 4-step S/L check & 1s hold workflow directly
-        val posInfo = findDetailedPositionRow(root, TrailState.symbolFilter)
-        if (posInfo != null) {
-            processTradeTabPosition(posInfo, root, now)
+        // 1. If user is currently on the Trade tab, check if row is expanded to read "S / L:" first (Step 2)
+        val tradeMatch = findPositionRowAndPrice(root, TrailState.symbolFilter)
+        if (tradeMatch != null) {
+            val expandedSl = readExpandedSlFromTradeTab(root)
+            if (expandedSl == null) {
+                returnToChartsAfter = false
+                TrailState.statusText = "Checking S/L on ${TrailState.activeSymbol}..."
+                TrailState.lastTraceNote = "Step 2: Tapping trade row to check S/L"
+                tapPositionRowHeader(tradeMatch.first)
+                TrailState.phase = BotPhase.EXPANDING_ROW_CHECK_SL
+                TrailState.lastActionTime = now
+                return
+            }
+            syncServerSlAndEvaluate(root, tradeMatch, expandedSl, returnAfter = false)
             return
         }
 
@@ -399,6 +343,45 @@ class Mt5AccessibilityService : AccessibilityService() {
         }
     }
 
+    // Reads the expanded trade row's "S / L:" value on MT5's Trade tab:
+    // Returns null if row is NOT expanded yet (no "S / L:" label visible),
+    // Returns 0.0 if "S / L:" is empty ("-" or blank),
+    // Returns > 0.0 if an active SL price is already set on the broker server.
+    private fun readExpandedSlFromTradeTab(root: AccessibilityNodeInfo): Double? {
+        val allRoots = getAllWindowRoots(root)
+        for (rNode in allRoots) {
+            val leaves = mutableListOf<SpatialLeaf>()
+            collectSpatialLeaves(rNode, leaves)
+            val slLabel = leaves.firstOrNull { leaf ->
+                val norm = leaf.text.replace(" ", "").uppercase(Locale.US)
+                norm.startsWith("S/L")
+            } ?: continue
+
+            // Check if the price is inside the same TextView (e.g. "S / L: 3 751.46")
+            val sameNodePrice = spacedPriceRegex.find(slLabel.text)?.value?.replace(" ", "")?.toDoubleOrNull()
+            if (sameNodePrice != null && sameNodePrice > 0.0) return sameNodePrice
+
+            // Otherwise look immediately to the right of "S / L:" on the same horizontal line (left of "Swap:")
+            val dm = resources.displayMetrics
+            val midScreenX = (dm.widthPixels * 0.56).toInt()
+            val valueLeaf = leaves.firstOrNull { l ->
+                l !== slLabel &&
+                    l.rect.centerX() > slLabel.rect.left &&
+                    l.rect.centerX() < midScreenX &&
+                    abs(l.rect.centerY() - slLabel.rect.centerY()) <= 45
+            }
+            if (valueLeaf != null) {
+                val txt = valueLeaf.text.trim()
+                if (txt == "-" || txt == "—" || txt == "–" || txt.isEmpty()) return 0.0
+                val parsed = spacedPriceRegex.find(txt)?.value?.replace(" ", "")?.toDoubleOrNull()
+                if (parsed != null && parsed > 0.0) return parsed
+                return 0.0
+            }
+            return 0.0
+        }
+        return null
+    }
+
     private fun handleTradeTabCheckAndModify(root: AccessibilityNodeInfo, returnAfter: Boolean) {
         val tradeMatch = findPositionRowAndPrice(root, TrailState.symbolFilter)
         if (tradeMatch == null) {
@@ -413,7 +396,7 @@ class Mt5AccessibilityService : AccessibilityService() {
             }
             TrailState.tradeTabScanRetries = 0
             TrailState.statusText = "No trade row -> Charts"
-            TrailState.lastTraceNote = "No open position found on Trade tab"
+            TrailState.lastTraceNote = "No open position found below Positions"
             if (returnAfter) {
                 TrailState.phase = BotPhase.RETURNING_TO_CHARTS
                 TrailState.lastActionTime = System.currentTimeMillis()
@@ -425,6 +408,48 @@ class Mt5AccessibilityService : AccessibilityService() {
 
         TrailState.tradeTabScanRetries = 0
         returnToChartsAfter = returnAfter
+
+        // Step 2: Check if the trade row is already expanded showing "S / L:"; if not, tap once to expand!
+        val expandedSl = readExpandedSlFromTradeTab(root)
+        if (expandedSl == null) {
+            TrailState.statusText = "Checking S/L on ${TrailState.activeSymbol}..."
+            TrailState.lastTraceNote = "Step 2: Tapping trade row to check S/L"
+            tapPositionRowHeader(tradeMatch.first)
+            TrailState.phase = BotPhase.EXPANDING_ROW_CHECK_SL
+            TrailState.lastActionTime = System.currentTimeMillis()
+            return
+        }
+
+        syncServerSlAndEvaluate(root, tradeMatch, expandedSl, returnAfter)
+    }
+
+    private fun handleExpandedRowCheckSl(root: AccessibilityNodeInfo) {
+        val tradeMatch = findPositionRowAndPrice(root, TrailState.symbolFilter)
+        if (tradeMatch == null) {
+            TrailState.phase = if (returnToChartsAfter) BotPhase.RETURNING_TO_CHARTS else BotPhase.MONITORING
+            TrailState.lastActionTime = System.currentTimeMillis()
+            return
+        }
+        val expandedSl = readExpandedSlFromTradeTab(root) ?: 0.0
+        syncServerSlAndEvaluate(root, tradeMatch, expandedSl, returnToChartsAfter)
+    }
+
+    private fun syncServerSlAndEvaluate(
+        root: AccessibilityNodeInfo,
+        tradeMatch: Triple<AccessibilityNodeInfo, Double, Double>,
+        expandedSl: Double,
+        returnAfter: Boolean
+    ) {
+        TrailState.serverSlValue = expandedSl
+        TrailState.rowExpandChecked = true
+        // Sync true broker SL: if "S / L: -", force currentSl = 0.0 so Step 3 places the $3 SL!
+        TrailState.currentSl = if (expandedSl > 0.0) expandedSl else 0.0
+        TrailState.lastTraceNote = if (expandedSl <= 0.0) {
+            "S/L is empty (-) -> holding 1s for Modify"
+        } else {
+            "S/L=${TrailState.formatPrice(expandedSl)} -> checking trail"
+        }
+
         val acted = evaluatePriceAndAct(
             livePrice = tradeMatch.second,
             entry = tradeMatch.third,
@@ -437,6 +462,19 @@ class Mt5AccessibilityService : AccessibilityService() {
         if (!acted && returnAfter) {
             TrailState.phase = BotPhase.RETURNING_TO_CHARTS
             TrailState.lastActionTime = System.currentTimeMillis()
+        }
+    }
+
+    // Taps the upper portion of the position row (just below "Positions") where XAUUSD / sell 0.01 sits
+    private fun tapPositionRowHeader(node: AccessibilityNodeInfo) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.width() > 0 && rect.height() > 0) {
+            val tapX = (rect.left + rect.width() * 0.35f)
+            val tapY = (rect.top + minOf(rect.height() * 0.35f, 70f))
+            dispatchTapGesture(tapX, tapY)
+        } else {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
     }
 
@@ -810,249 +848,6 @@ class Mt5AccessibilityService : AccessibilityService() {
         return roots
     }
 
-
-    private data class PositionRowInfo(
-        val rowNode: AccessibilityNodeInfo,
-        val rowRect: Rect,
-        val symbol: String,
-        val isBuy: Boolean,
-        val lot: Double,
-        val entryPrice: Double,
-        val currentPrice: Double,
-        val slIsEmpty: Boolean
-    )
-
-    private fun findDetailedPositionRow(
-        root: AccessibilityNodeInfo,
-        filter: String
-    ): PositionRowInfo? {
-        val allRoots = getAllWindowRoots(root)
-        val dm = resources.displayMetrics
-        val pnlColumnMinX = (dm.widthPixels * 0.72).toInt()
-        val topHeaderMaxY = (dm.heightPixels * 0.36).toInt()
-
-        for (rNode in allRoots) {
-            val allLeaves = mutableListOf<SpatialLeaf>()
-            collectSpatialLeaves(rNode, allLeaves)
-            if (allLeaves.isEmpty()) continue
-
-            var matchedSymbol = ""
-            for (leaf in allLeaves.sortedBy { it.rect.left }) {
-                for (line in leaf.text.split("\n")) {
-                    val token = line.trim().uppercase(Locale.US).substringBefore(",").substringBefore(" ").trim()
-                    if (symbolRegex.matches(token) && token !in ignoredWords) {
-                        matchedSymbol = token
-                        break
-                    }
-                }
-                if (matchedSymbol.isNotEmpty()) break
-            }
-            if (matchedSymbol.isEmpty() && !filter.equals("AUTO", ignoreCase = true)) {
-                matchedSymbol = filter.uppercase(Locale.US)
-            }
-
-            val sideLeaves = allLeaves.filter { sideLotRegex.containsMatchIn(it.text) }
-            for (sLeaf in sideLeaves) {
-                val slMatch = sideLotRegex.find(sLeaf.text) ?: continue
-                val sideStr = slMatch.groupValues[1].lowercase(Locale.US)
-                val isBuyRow = (sideStr == "buy")
-                val lotVal = slMatch.groupValues[2].toDoubleOrNull() ?: 0.01
-
-                if (!filter.equals("AUTO", ignoreCase = true)) {
-                    val rowBand = allLeaves.filter {
-                        it.rect.centerY() > topHeaderMaxY &&
-                            kotlin.math.abs(it.rect.centerY() - sLeaf.rect.centerY()) < 260
-                    }
-                    val bandJoined = rowBand.joinToString(" ") { it.text }.uppercase(Locale.US)
-                    if (!bandJoined.contains(filter.uppercase(Locale.US))) continue
-                }
-
-                val rowDetailLeaves = allLeaves.filter {
-                    it.rect.centerY() >= (sLeaf.rect.top - 20) &&
-                        it.rect.centerY() <= (sLeaf.rect.bottom + 260) &&
-                        it.rect.centerX() < pnlColumnMinX
-                }
-                var slIsEmpty = true
-                for (i in rowDetailLeaves.indices) {
-                    val low = rowDetailLeaves[i].text.replace(" ", "").lowercase(Locale.US)
-                    if (low.contains("s/l") || low == "sl") {
-                        val sameLineTail = rowDetailLeaves[i].text.substringAfter(":", "").trim()
-                        val nextLeaf = rowDetailLeaves.getOrNull(i + 1)?.text?.trim() ?: ""
-                        val candidateSl = sameLineTail.ifEmpty { nextLeaf }.replace(" ", "")
-                        if (candidateSl.isEmpty() || candidateSl == "-" || candidateSl.equals("notset", true)) {
-                            slIsEmpty = true
-                        } else {
-                            val slNum = candidateSl.toDoubleOrNull()
-                            slIsEmpty = (slNum == null || slNum <= 0.0)
-                        }
-                        break
-                    }
-                }
-
-                val nearbyQuotes = allLeaves.filter { l ->
-                    l.rect.centerX() < pnlColumnMinX &&
-                        l.rect.centerY() > topHeaderMaxY &&
-                        kotlin.math.abs(l.rect.centerY() - sLeaf.rect.centerY()) < 260 &&
-                        !l.text.lowercase(Locale.US).contains("buy") &&
-                        !l.text.lowercase(Locale.US).contains("sell")
-                }.sortedWith(compareBy({ it.rect.top / 32 }, { it.rect.left }))
-
-                val prices = mutableListOf<Pair<String, Double>>()
-                for (q in nearbyQuotes) {
-                    for (m in spacedPriceRegex.findAll(q.text)) {
-                        val clean = m.value.replace(" ", "")
-                        val pVal = clean.toDoubleOrNull() ?: continue
-                        if (pVal > 1.0) {
-                            prices.add(Pair(clean, pVal))
-                        }
-                    }
-                }
-
-                if (prices.size >= 2) {
-                    val entryPair = prices[0]
-                    val currentPair = prices[1]
-                    val relDiff = kotlin.math.abs(currentPair.second - entryPair.second) / entryPair.second.coerceAtLeast(0.0001)
-                    if (relDiff <= 0.25) {
-                        val parts = currentPair.first.split(".")
-                        if (parts.size == 2) TrailState.priceDecimals = parts[1].length.coerceIn(1, 5)
-                        val symFinal = matchedSymbol.ifEmpty { "XAUUSD" }
-                        TrailState.detectedIsBuy = isBuyRow
-                        if (lotVal > 0.0) TrailState.detectedLotSize = lotVal
-                        TrailState.activeSymbol = symFinal
-
-                        val rowBounds = Rect(
-                            (dm.widthPixels * 0.05).toInt(),
-                            (sLeaf.rect.top - 12).coerceAtLeast(topHeaderMaxY),
-                            (dm.widthPixels * 0.70).toInt(),
-                            (sLeaf.rect.bottom + 24).coerceAtMost((dm.heightPixels * 0.85).toInt())
-                        )
-                        return PositionRowInfo(
-                            rowNode = rNode,
-                            rowRect = rowBounds,
-                            symbol = symFinal,
-                            isBuy = isBuyRow,
-                            lot = if (lotVal > 0.0) lotVal else TrailState.effectiveLotSize(),
-                            entryPrice = entryPair.second,
-                            currentPrice = currentPair.second,
-                            slIsEmpty = slIsEmpty
-                        )
-                    }
-                }
-            }
-        }
-        return null
-    }
-
-    private fun computeSlPriceFromEntryAndLoss(
-        entry: Double,
-        isBuy: Boolean,
-        lot: Double,
-        contract: Double
-    ): Double {
-        if (entry <= 0.0) return 0.0
-        if (TrailState.manualSlPrice > 0.0) {
-            return TrailState.manualSlPrice
-        }
-        val lossUsd = if (TrailState.slUnitMode.equals("DOLLAR", ignoreCase = true)) {
-            TrailState.maxLossUsd.coerceAtLeast(0.01)
-        } else {
-            TrailState.trailDistance.coerceAtLeast(0.01) * (lot * contract)
-        }
-        val usdPerPt = (lot * contract).coerceAtLeast(0.0001)
-        val priceLossPts = lossUsd / usdPerPt
-        val rawSl = if (isBuy) (entry - priceLossPts) else (entry + priceLossPts)
-        val scale = 10.0.pow(TrailState.priceDecimals)
-        return round(rawSl * scale) / scale
-    }
-
-    private fun processTradeTabPosition(pos: PositionRowInfo, root: AccessibilityNodeInfo, now: Long) {
-        TrailState.entryPrice = pos.entryPrice
-        TrailState.entryVerifiedFromTradeTab = true
-        TrailState.activeSymbol = pos.symbol
-        TrailState.detectedLotSize = pos.lot
-        TrailState.detectedIsBuy = pos.isBuy
-
-        val sideStr = if (pos.isBuy) "BUY" else "SELL"
-        val calcLossSl = computeSlPriceFromEntryAndLoss(
-            entry = pos.entryPrice,
-            isBuy = pos.isBuy,
-            lot = pos.lot,
-            contract = TrailState.effectiveContractSize()
-        )
-
-        if (pos.isBuy) {
-            if (TrailState.peakPrice <= 0.0) TrailState.peakPrice = maxOf(pos.entryPrice, pos.currentPrice)
-            if (pos.currentPrice > TrailState.peakPrice) TrailState.peakPrice = pos.currentPrice
-        } else {
-            if (TrailState.peakPrice <= 0.0) TrailState.peakPrice = minOf(pos.entryPrice, pos.currentPrice)
-            if (pos.currentPrice < TrailState.peakPrice) TrailState.peakPrice = pos.currentPrice
-        }
-
-        val trailGapPts = TrailState.effectiveTrailDistancePoints()
-        val scale = 10.0.pow(TrailState.priceDecimals)
-        val trailedSlRaw = if (pos.isBuy) (TrailState.peakPrice - trailGapPts) else (TrailState.peakPrice + trailGapPts)
-        val trailedSl = round(trailedSlRaw * scale) / scale
-
-        val targetSl = if (pos.slIsEmpty || TrailState.currentSl <= 0.0) {
-            calcLossSl
-        } else if (pos.isBuy) {
-            maxOf(calcLossSl, trailedSl)
-        } else {
-            minOf(calcLossSl, trailedSl)
-        }
-
-        val slDisplay = if (TrailState.currentSl > 0.0) TrailState.formatPrice(TrailState.currentSl) else (if (pos.slIsEmpty) "empty" else "set")
-        TrailState.statusText = "${pos.symbol} ($sideStr ${pos.lot}): ${pos.currentPrice} | Entry ${pos.entryPrice} | SL: $slDisplay"
-
-        val minBuffer = 25.0 * 10.0.pow(-TrailState.priceDecimals)
-        if (pos.isBuy && targetSl >= pos.currentPrice - minBuffer) {
-            TrailState.lastTraceNote = "SL ${TrailState.formatPrice(targetSl)} within 20pts of ${pos.currentPrice}"
-            return
-        }
-        if (!pos.isBuy && targetSl <= pos.currentPrice + minBuffer) {
-            TrailState.lastTraceNote = "SL ${TrailState.formatPrice(targetSl)} within 20pts of ${pos.currentPrice}"
-            return
-        }
-
-        val stepPts = TrailState.effectiveMinStepPoints()
-        val needsUpdate = pos.slIsEmpty || TrailState.currentSl <= 0.0 || (
-            if (pos.isBuy) targetSl > TrailState.currentSl + stepPts else targetSl < TrailState.currentSl - stepPts
-        )
-
-        if (needsUpdate) {
-            TrailState.pendingNewSl = targetSl
-            TrailState.pendingAction = PendingAction.MODIFY_SL
-            modifyConfirmRetries = 0
-            TrailState.lastTraceNote = "Step 3: Holding row 1s for SL ${TrailState.formatPrice(targetSl)}"
-            TrailState.phase = BotPhase.OPENING_MENU
-            TrailState.lastActionTime = now
-            val holdMs = TrailState.longPressDurationMs.coerceAtLeast(1000L)
-            dispatchLongPressGestureCustomHold(pos.rowRect.centerX().toFloat(), pos.rowRect.centerY().toFloat(), holdMs)
-        }
-    }
-
-    private fun dispatchLongPressGestureCustomHold(x: Float, y: Float, holdMs: Long) {
-        TrailState.requestOverlayPassThrough(holdMs + 600L)
-        val ix = x.toInt()
-        val iy = y.toInt()
-        TrailState.lastGestureDebug = "hold1s($ix,$iy)"
-        val path = Path().apply { moveTo(x, y) }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, holdMs)
-        val ok = dispatchGesture(
-            GestureDescription.Builder().addStroke(stroke).build(),
-            object : GestureResultCallback() {
-                override fun onCompleted(gestureDescription: GestureDescription?) {
-                    TrailState.lastGestureDebug = "hold1s($ix,$iy):OK"
-                }
-                override fun onCancelled(gestureDescription: GestureDescription?) {
-                    TrailState.lastGestureDebug = "hold1s($ix,$iy):BLOCKED"
-                }
-            },
-            null
-        )
-        if (!ok) TrailState.lastGestureDebug = "hold1s($ix,$iy):FAIL"
-    }
-
     private fun findPositionRowAndPrice(
         root: AccessibilityNodeInfo,
         filter: String
@@ -1060,15 +855,26 @@ class Mt5AccessibilityService : AccessibilityService() {
         val allRoots = getAllWindowRoots(root)
         val dm = resources.displayMetrics
         val pnlColumnMinX = (dm.widthPixels * 0.72).toInt()
-        val topHeaderMaxY = (dm.heightPixels * 0.42).toInt()
+        val fallbackMinY = (dm.heightPixels * 0.24).toInt()
 
         for (rNode in allRoots) {
             val allLeaves = mutableListOf<SpatialLeaf>()
             collectSpatialLeaves(rNode, allLeaves)
             if (allLeaves.isEmpty()) continue
 
-            // Direct spatial scan on Trade tab: look for "sell 0.01" / "buy 0.01" and nearby price numbers
-            val sideLeaves = allLeaves.filter { sideLotRegex.containsMatchIn(it.text) }
+            // Locate the "Positions" section header so we scan ONLY rows directly below "Positions"
+            val positionsHeader = allLeaves.firstOrNull {
+                it.text.trim().equals("Positions", ignoreCase = true)
+            }
+            val positionsBottomY = positionsHeader?.rect?.bottom ?: fallbackMinY
+            val bottomBarTopY = (dm.heightPixels * 0.88).toInt()
+
+            // Direct spatial scan on Trade tab: look for "sell 0.01" / "buy 0.01" below "Positions"
+            val sideLeaves = allLeaves.filter { leaf ->
+                leaf.rect.centerY() >= positionsBottomY &&
+                    leaf.rect.centerY() < bottomBarTopY &&
+                    sideLotRegex.containsMatchIn(leaf.text)
+            }
             if (sideLeaves.isNotEmpty()) {
                 // Find symbol token anywhere in active leaves (e.g. "XAUUSD")
                 var matchedSymbol = ""
@@ -1094,7 +900,7 @@ class Mt5AccessibilityService : AccessibilityService() {
                     // Gather all price tokens in the position row area (below top account summary, left of P&L column)
                     val nearbyQuotes = allLeaves.filter { l ->
                         l.rect.centerX() < pnlColumnMinX &&
-                            l.rect.centerY() > topHeaderMaxY &&
+                            l.rect.centerY() >= positionsBottomY && l.rect.centerY() < bottomBarTopY &&
                             abs(l.rect.centerY() - sLeaf.rect.centerY()) < 260 &&
                             !l.text.lowercase(Locale.US).contains("buy") &&
                             !l.text.lowercase(Locale.US).contains("sell")
@@ -1253,7 +1059,9 @@ class Mt5AccessibilityService : AccessibilityService() {
         val rect = Rect()
         node.getBoundsInScreen(rect)
         if (rect.width() > 0 && rect.height() > 0) {
-            dispatchLongPressGesture(rect.centerX().toFloat(), rect.centerY().toFloat())
+            val holdX = rect.left + rect.width() * 0.35f
+            val holdY = rect.top + minOf(rect.height() * 0.35f, 70f)
+            dispatchLongPressGesture(holdX, holdY)
         } else {
             node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)
         }
@@ -1299,13 +1107,15 @@ class Mt5AccessibilityService : AccessibilityService() {
         val currentTxt = (slField.text?.toString() ?: "").replace(" ", "").trim()
         val parsedVal = currentTxt.toDoubleOrNull()
 
+        // Step 4: Focus/tap SL box; if it reads "SL" / "Not set" / empty, tap '+' to initialize numeric price
         if (parsedVal == null || parsedVal <= 0.0) {
-            // SL currently reads "Not set" -> tap '+' once so MT5 initializes SL to a valid price
-            TrailState.lastTraceNote = "SL is '$currentTxt' -> tapping '+' to initialize..."
+            TrailState.lastTraceNote = "Step 4: SL is '$currentTxt' -> initializing SL..."
             tapSlStepperButton(root, slField, isPlus = true)
             TrailState.phase = BotPhase.MODIFY_INIT_PLUS
             TrailState.lastActionTime = System.currentTimeMillis()
         } else {
+            TrailState.lastTraceNote = "Step 4: Tapping SL box ($currentTxt)..."
+            tapNodeCenter(slField)
             TrailState.phase = BotPhase.MODIFY_SET_EXACT
             TrailState.lastActionTime = System.currentTimeMillis()
         }
@@ -1602,7 +1412,7 @@ class Mt5AccessibilityService : AccessibilityService() {
         val iy = y.toInt()
         TrailState.lastGestureDebug = "hold($ix,$iy)"
         val path = Path().apply { moveTo(x, y) }
-        val hold = TrailState.longPressDurationMs.coerceIn(550L, 2000L)
+        val hold = TrailState.longPressDurationMs.coerceIn(950L, 2500L)
         val stroke = GestureDescription.StrokeDescription(path, 0L, hold)
         val ok = dispatchGesture(
             GestureDescription.Builder().addStroke(stroke).build(),

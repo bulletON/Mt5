@@ -110,7 +110,7 @@ class MainActivity : Activity() {
         }
         val logoBadge = Mt5SlLogoView(this, compact = false)
         val title = TextView(this).apply {
-            text = "Max-Loss & Trailing SL (v3.3)"
+            text = "Max-Loss & Trailing SL (v3.4)"
             textSize = 18f
             setTextColor(Color.WHITE)
             setPadding(24, 0, 0, 0)
@@ -639,7 +639,7 @@ class MainActivity : Activity() {
         TrailState.screenCloseBtnText = confirmCloseInput.text.toString().trim().ifEmpty { "Close with" }
         TrailState.screenHideBtnText = chartsTabInput.text.toString().trim().ifEmpty { "HIDE" }
         TrailState.slFieldIndex = slIndexInput.text.toString().toIntOrNull() ?: 0
-        TrailState.longPressDurationMs = holdMsInput.text.toString().toLongOrNull() ?: 750L
+        TrailState.longPressDurationMs = holdMsInput.text.toString().toLongOrNull() ?: 1000L
         TrailState.pollIntervalMs = pollMsInput.text.toString().toLongOrNull() ?: 450L
         TrailState.cooldownMs = cooldownMsInput.text.toString().toLongOrNull() ?: 3500L
 
