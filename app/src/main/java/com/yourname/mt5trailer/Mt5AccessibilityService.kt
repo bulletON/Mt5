@@ -855,24 +855,17 @@ class Mt5AccessibilityService : AccessibilityService() {
         val allRoots = getAllWindowRoots(root)
         val dm = resources.displayMetrics
         val pnlColumnMinX = (dm.widthPixels * 0.72).toInt()
-        val fallbackMinY = (dm.heightPixels * 0.24).toInt()
+        val minRowY = (dm.heightPixels * 0.18).toInt()
+        val bottomBarTopY = (dm.heightPixels * 0.88).toInt()
 
         for (rNode in allRoots) {
             val allLeaves = mutableListOf<SpatialLeaf>()
             collectSpatialLeaves(rNode, allLeaves)
             if (allLeaves.isEmpty()) continue
 
-            // Locate the "Positions" section header so we scan ONLY rows directly below "Positions"
-            val positionsHeader = allLeaves.firstOrNull {
-                it.text.trim().equals("Positions", ignoreCase = true)
-            }
-            val positionsBottomY = positionsHeader?.rect?.bottom ?: fallbackMinY
-            val bottomBarTopY = (dm.heightPixels * 0.88).toInt()
-
-            // Direct spatial scan on Trade tab: look for "sell 0.01" / "buy 0.01" below "Positions"
+            // Restore v18's reliable trade-row detection: match "sell 0.01" / "buy 0.01" anywhere in the body
             val sideLeaves = allLeaves.filter { leaf ->
-                leaf.rect.centerY() >= positionsBottomY &&
-                    leaf.rect.centerY() < bottomBarTopY &&
+                leaf.rect.centerY() in minRowY until bottomBarTopY &&
                     sideLotRegex.containsMatchIn(leaf.text)
             }
             if (sideLeaves.isNotEmpty()) {
@@ -900,7 +893,7 @@ class Mt5AccessibilityService : AccessibilityService() {
                     // Gather all price tokens in the position row area (below top account summary, left of P&L column)
                     val nearbyQuotes = allLeaves.filter { l ->
                         l.rect.centerX() < pnlColumnMinX &&
-                            l.rect.centerY() >= positionsBottomY && l.rect.centerY() < bottomBarTopY &&
+                            l.rect.centerY() in minRowY until bottomBarTopY &&
                             abs(l.rect.centerY() - sLeaf.rect.centerY()) < 260 &&
                             !l.text.lowercase(Locale.US).contains("buy") &&
                             !l.text.lowercase(Locale.US).contains("sell")
